@@ -1,5 +1,5 @@
-_pkgbase=${pkgname%-*} # Should correctly get 'linux-duality' from 'linux-duality'
-_boot_dir=/boot # Standard boot directory
+_pkgbase=linux-duality
+_localmodver=-Duality
 
 _get_kver() {
     local _kver_dir

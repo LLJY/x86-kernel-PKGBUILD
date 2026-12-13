@@ -2,61 +2,85 @@
 
 pkgbase=linux-duality
 pkgname=("${pkgbase}" "${pkgbase}-headers")
-pkgrel=2
-pkgver=7.0.11 # NOTE: Hardcoded version, pkgver() function below might override if uncommented properly
-_localmodver="-Duality"
-_basepkgdesc="Custom Linux kernel (Duality build with Clang/LTO)"
+pkgrel=1
+pkgver=7.3.8
+_build_flags=(ARCH=x86_64 LLVM=1 LLVM_IAS=1 LOCALVERSION=-Duality)
+_basepkgdesc="Duality Linux kernel (CachyOS EEVDF, Clang)"
 pkgdesc="${_basepkgdesc}"
 arch=('x86_64')
 url="https://github.com/LLJY/x86-kernel"
 license=('GPL2')
 makedepends=(
     'base-devel' 'bc' 'pahole' 'git'
-    'xmlto' 'docbook-xsl' 'kmod' 'inetutils' 'cpio' 'perl'
+    'kmod' 'inetutils' 'cpio' 'perl'
     'clang' 'lld' 'llvm'
 )
 options=(!strip)
 
-source=(
-    "git+https://github.com/LLJY/x86-kernel.git#branch=7.0"
-    'config.x86_64'
-    "${pkgbase}.preset"
-)
-sha256sums=('SKIP'
-            'eb2e20d190ada94ee330b546e5abdda6e74c1c4bc4226eda8ff49443173ef7e5'
-            '754ddad0aadd7a58148d076788d489a0958c0e30d89460aa1946b249b2fb429d')
+source=("${pkgbase}.preset")
+sha256sums=('754ddad0aadd7a58148d076788d489a0958c0e30d89460aa1946b249b2fb429d')
+if [[ -z ${DUALITY_SOURCE_DIR:-} ]]; then
+    source+=("git+https://github.com/LLJY/x86-kernel.git#branch=7.3")
+    sha256sums+=('SKIP')
+fi
 
-# Automatically determine pkgver from git repo
 pkgver() {
- cd "x86-kernel"
- printf "%s" "$(make -s kernelversion)"
+    make -sC x86-kernel "${_build_flags[@]}" kernelversion
 }
 
-# --- PREPARE ---
 prepare() {
-    cd "x86-kernel"
-    export LLVM=1
-    export CC=clang
-    export CXX=clang++
-    export HOSTCC=clang
-    export LLVM_IAS=1
-    cp ../config.x86_64 .config
-    echo "OBJECT_FILES_NON_STANDARD_amdgpu.o := y" >> drivers/gpu/drm/amd/amdgpu/Makefile
-    make modules_prepare
+    # An absolute local checkout allows testing an unpublished branch.
+    if [[ -n ${DUALITY_SOURCE_DIR:-} ]]; then
+        [[ $DUALITY_SOURCE_DIR = /* && -f $DUALITY_SOURCE_DIR/arch/x86/configs/duality_defconfig ]] || return 1
+        mkdir x86-kernel || return 1
+        (set -o pipefail; tar -C "$DUALITY_SOURCE_DIR" --exclude=./.git -cf - . | tar -C x86-kernel -xf -) || return 1
+    fi
+    cd x86-kernel
+    make "${_build_flags[@]}" duality_defconfig || return 1
+    case ${DUALITY_PROFILE:-framework} in
+        framework)
+            make "${_build_flags[@]}" duality-framework.config || return 1
+            local feature
+            for feature in MHX370 DRM_AMDGPU DRM_ACCEL_AMDXDNA AMD_PMF; do
+                grep -qx "CONFIG_$feature=y" .config || {
+                    echo "Framework requires CONFIG_$feature=y" >&2
+                    return 1
+                }
+            done ;;
+        generic)   grep -qx CONFIG_X86_64_VERSION=3 .config || return 1 ;;
+        *) echo 'DUALITY_PROFILE must be framework or generic' >&2; return 1 ;;
+    esac
+    if [[ ${DUALITY_DEBUG:-0} = 1 ]]; then
+        make "${_build_flags[@]}" duality-debug.config || return 1
+        grep -qx CONFIG_LTO_NONE=y .config || return 1
+    else
+        grep -qx CONFIG_LTO_CLANG_THIN=y .config || return 1
+    fi
 }
 
-# --- BUILD ---
 build() {
-    cd "x86-kernel"
-    export LLVM=1
-    export CC=clang
-    export CXX=clang++
-    export HOSTCC=clang
-    export LLVM_IAS=1
-    make LOCALVERSION=${_localmodver}
+    cd x86-kernel
+    make "${_build_flags[@]}" all
 }
 
 # --- PACKAGE ---
+# Built-in drivers probe before the real root is mounted. Strict host-only
+# dracut configurations may explicitly omit the modular GPU and NPU drivers.
+_install_framework_firmware() {
+    local conf="$pkgdir/usr/lib/dracut/dracut.conf.d/90-duality-framework.conf"
+    install -Dm644 /dev/null "$conf"
+    cat > "$conf" <<'EOF'
+if [[ ${kernel:-} == *-Duality ]]; then
+    for fw in /usr/lib/firmware/amdgpu/{gc_11_5_0_*,psp_14_0_0_*,dcn_3_5_dmcub,sdma_6_1_0,vcn_4_0_5,vpe_6_1_0,umsch_mm_4_0_0}.bin* \
+              /usr/lib/firmware/amdnpu/17f0_10/npu{,_7}.sbin{,.zst,.xz} \
+              /usr/lib/firmware/amdtee/*.bin*; do
+        [[ -f $fw ]] && install_items+=" $fw "
+    done
+    unset fw
+fi
+EOF
+}
+
 package_linux-duality() {
     pkgdesc="${_basepkgdesc} kernel and modules"
     depends=(
@@ -76,11 +100,14 @@ package_linux-duality() {
     local _modules_dir
 
     cd "x86-kernel"
-    _kernelfullver_real=$(make -s kernelrelease LOCALVERSION=${_localmodver})
+    _kernelfullver_real=$(<include/config/kernel.release)
     _modules_dir="${pkgdir}/usr/lib/modules/${_kernelfullver_real}"
+    if grep -qx CONFIG_MHX370=y .config; then
+        _install_framework_firmware
+    fi
 
     # Install kernel modules
-    make INSTALL_MOD_PATH="${pkgdir}/usr" INSTALL_MOD_STRIP=1 modules_install
+    make "${_build_flags[@]}" INSTALL_MOD_PATH="${pkgdir}/usr" INSTALL_MOD_STRIP=1 modules_install
 
     # Headers package owns the build/source links and build tree.
     rm -f "${_modules_dir}/build" "${_modules_dir}/source"
@@ -120,13 +147,17 @@ package_linux-duality-headers() {
 
     cd "x86-kernel"
     local _kernelfullver_real
-    _kernelfullver_real=$(make -s kernelrelease LOCALVERSION=${_localmodver})
+    _kernelfullver_real=$(<include/config/kernel.release)
     local _builddir="${pkgdir}/usr/lib/modules/${_kernelfullver_real}/build"
 
     echo "Installing build files..."
     install -Dt "${_builddir}" -m644 .config Makefile Module.symvers System.map vmlinux
     install -Dt "${_builddir}/kernel" -m644 kernel/Makefile
     install -Dt "${_builddir}/arch/x86" -m644 arch/x86/Makefile
+    install -Dt "${_builddir}/arch/x86/cpu-profiles" -m644 arch/x86/cpu-profiles/*.mk
+    install -Dt "${_builddir}/lib/lz4" -m644 lib/lz4/*.h
+    # External modules must use the same compiler as the ThinLTO kernel.
+    sed -i '1i LLVM ?= 1' "${_builddir}/Makefile"
     cp -t "${_builddir}" -a scripts
     ln -srt "${_builddir}" "${_builddir}/scripts/gdb/vmlinux-gdb.py"
 
@@ -154,7 +185,7 @@ package_linux-duality-headers() {
     find . -name 'Kconfig*' -exec install -Dm644 {} "${_builddir}/{}" \;
 
     echo "Installing unstripped VDSO..."
-    make INSTALL_MOD_PATH="${pkgdir}/usr" vdso_install link=
+    make "${_build_flags[@]}" INSTALL_MOD_PATH="${pkgdir}/usr" vdso_install link=
 
     echo "Removing unneeded architectures..."
     local _arch
