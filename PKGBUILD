@@ -2,7 +2,7 @@
 
 pkgbase=linux-duality
 pkgname=("${pkgbase}" "${pkgbase}-headers")
-pkgrel=1
+pkgrel=4
 pkgver=7.3.8
 _build_flags=(ARCH=x86_64 LLVM=1 LLVM_IAS=1 LOCALVERSION=-Duality)
 _basepkgdesc="Duality Linux kernel (CachyOS EEVDF, Clang)"
@@ -54,6 +54,14 @@ prepare() {
         make "${_build_flags[@]}" duality-debug.config || return 1
         grep -qx CONFIG_LTO_NONE=y .config || return 1
     else
+        if [[ ${DUALITY_PROFILE:-framework} = framework ]]; then
+            make "${_build_flags[@]}" duality-release.config || return 1
+            if grep -E '^CONFIG_(DEBUG_FS|FTRACE|TRACING|FUNCTION_TRACER|DYNAMIC_DEBUG)=[ym]$' .config; then
+                echo 'Unexpected debug or tracing facility in release config' >&2
+                return 1
+            fi
+            grep -qx CONFIG_SCHED_CLASS_EXT=y .config || return 1
+        fi
         grep -qx CONFIG_LTO_CLANG_THIN=y .config || return 1
     fi
 }
