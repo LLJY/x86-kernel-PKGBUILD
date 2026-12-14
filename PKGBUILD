@@ -2,7 +2,7 @@
 
 pkgbase=linux-duality
 pkgname=("${pkgbase}" "${pkgbase}-headers")
-pkgrel=4
+pkgrel=5
 pkgver=7.3.8
 _build_flags=(ARCH=x86_64 LLVM=1 LLVM_IAS=1 LOCALVERSION=-Duality)
 _basepkgdesc="Duality Linux kernel (CachyOS EEVDF, Clang)"
