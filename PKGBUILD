@@ -2,7 +2,7 @@
 
 pkgbase=linux-duality
 pkgname=("${pkgbase}" "${pkgbase}-headers")
-pkgrel=5
+pkgrel=6
 pkgver=7.3.8
 _build_flags=(ARCH=x86_64 LLVM=1 LLVM_IAS=1 LOCALVERSION=-Duality)
 _basepkgdesc="Duality Linux kernel (CachyOS EEVDF, Clang)"
@@ -56,11 +56,16 @@ prepare() {
     else
         if [[ ${DUALITY_PROFILE:-framework} = framework ]]; then
             make "${_build_flags[@]}" duality-release.config || return 1
-            if grep -E '^CONFIG_(DEBUG_FS|FTRACE|TRACING|FUNCTION_TRACER|DYNAMIC_DEBUG)=[ym]$' .config; then
-                echo 'Unexpected debug or tracing facility in release config' >&2
+            if grep -E '^CONFIG_(DEBUG_FS|FUNCTION_TRACER|KPROBES|DYNAMIC_DEBUG|TRACER_SNAPSHOT)=[ym]$' .config; then
+                echo 'Unexpected debug or probe facility in release config' >&2
                 return 1
             fi
-            grep -qx CONFIG_SCHED_CLASS_EXT=y .config || return 1
+            for feature in SCHED_CLASS_EXT TRACING FTRACE_SYSCALLS BPF_EVENTS; do
+                grep -qx "CONFIG_$feature=y" .config || {
+                    echo "Framework release requires CONFIG_$feature=y" >&2
+                    return 1
+                }
+            done
         fi
         grep -qx CONFIG_LTO_CLANG_THIN=y .config || return 1
     fi
